@@ -4,3 +4,4 @@ data/
 runs/
 *.keras
 .env
+samples/
