@@ -5,3 +5,4 @@ runs/
 *.keras
 .env
 samples/
+augmented_samples/
