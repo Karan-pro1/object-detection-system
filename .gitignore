@@ -6,3 +6,5 @@ runs/
 .env
 samples/
 augmented_samples/
+predictions/
+predictions_filtered/
