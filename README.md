@@ -1,53 +1,56 @@
 # Object Detection System
 
-A TensorFlow and OpenCV baseline for 20 Pascal VOC categories. The goal is to train on at least 2,000 distinct images and evaluate on a separate validation split. No real-data results yet.
+This project compares two TensorFlow detectors on 2,510 Pascal VOC 2007 validation images across 20 classes. OpenCV draws the predicted boxes and exports annotated images.
 
-## First run
+- **V1** uses a custom grid detector trained on 2,501 VOC training images. A frozen ImageNet-pretrained MobileNetV2 backbone processes 160 × 160 images. Each cell in a 10 × 10 grid predicts object presence, four coordinates and 20 class scores. If centers collide, training keeps the larger box.
+- **V2** uses the [TensorFlow SSD MobileNet V2 320 × 320 export](https://github.com/tensorflow/models/blob/master/research/object_detection/g3doc/tf2_detection_zoo.md) pretrained on COCO. The script maps its outputs to VOC classes without additional VOC training.
 
-In Google Colab, open a new notebook and run this cell. Select the original ZIP when prompted. This uses the runtime's existing TensorFlow and OpenCV installations.
+## Validation results
 
-```python
-from google.colab import files
-files.upload()
-!unzip -qo object-detection.zip
-%cd /content/object-detection
-!python -m unittest
-!python smoke.py
-```
+![Comparison of the custom CNN and SSD MobileNet V2](results/model_comparison.png)
 
-For a local run, use Python 3.11 in the project folder on Windows.
+V2 reached **70.31% mAP@0.50**. V1 reached 14.30% at NMS IoU 0.30 and 14.89% at NMS IoU 0.45. The chart uses the first setting to compare the two runs at a score cutoff of 0.50. V2 uses built-in suppression. Model architecture, training data, resolution and postprocessing all differ.
 
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m unittest
-.\.venv\Scripts\python.exe smoke.py
-```
+Precision, recall and F1 pool counts across classes. AP uses all returned scores, a minimum IoU of 0.50 and all-points interpolation. The evaluator ignores difficult matches and counts repeated matches as false positives. These are validation results. The test split remains reserved.
 
-## How it works
+![Class AP50 ranked by V2 performance](results/class_ap50.png)
 
-OpenCV converts BGR to RGB and resizes each frame to 160 × 160. MobileNetV2 produces a 10 × 10 feature map. Each cell predicts object presence, four box values and 20 class scores. The two center offsets are relative to the cell, while width and height are fractions of the image. The loss scores box and class errors only for occupied cells. If centers collide, the larger box wins. Keep all ground truth boxes for evaluation.
+V2 improved AP50 in all 20 classes. Trains led at 93.54%. Potted plants (27.37%) and bottles (35.20%) had the lowest scores. At cutoff 0.50 the detector missed 176 plants and 160 bottles. A useful next experiment is to measure recall by object size before changing resolution.
 
-The smoke test uses random weights and a dummy rectangle. PASS confirms a finite loss, changed weights and the expected output shape. It says nothing about detection quality.
+[Baseline analysis](BASELINE.md) · [V1 metrics](results/validation_metrics.csv) · [V2 metrics](results/ssd_v2_metrics.csv)
 
-## Next commits
+## Reproduce on Windows
 
-1. Load VOC training and validation data, audit class counts and preview annotations.
-2. Train with build(pretrained=True), save checkpoints and log losses.
-3. Decode predictions, apply per-class non-maximum suppression and measure mAP@0.50 against original annotations. Report the measured result even if below the proposed 0.85 goal.
-4. Add image and video export, then webcam capture. Headless OpenCV supports file output. Use the desktop OpenCV package instead for local GUI windows.
-
-## GitHub
-
-The archive includes a Git bundle alongside this folder. Clone it from the extracted parent directory to restore history. Work inside the resulting repo folder.
+Use Python 3.12 and PowerShell from the repository root. Skip installing packages you already have. A short environment path helps avoid long Windows paths.
 
 ```powershell
-git clone project.bundle repo
-cd repo
-git log --oneline
-git remote remove origin
-gh auth login
-gh repo create object-detection-system --private --source=. --remote=origin --push
+py -3.12 -m venv "$HOME\odenv"
+$py = "$HOME\odenv\Scripts\python.exe"
+& $py -m pip install -r requirements.txt
+& $py -m pip install matplotlib importlib-resources
+& $py -m unittest
+& $py compare_models.py
 ```
 
-These commands assume Git and GitHub CLI are installed. The removed remote points to the local bundle. For each later milestone run the tests, review git diff, stage the changed source files by name, commit and push. Keep datasets, credentials and checkpoints out of Git.
+The plotting command reads both committed CSVs and regenerates the two figures without downloading model weights.
+
+### SSD preview and evaluation
+
+```powershell
+& $py ssd_v2.py
+& $py ssd_v2.py --evaluate
+```
+
+The first run downloads the COCO model and VOC dataset if absent. Preview images go into `runs/ssd_v2/`. Full evaluation rewrites `results/ssd_v2_metrics.csv`.
+
+### Train and evaluate the custom detector
+
+```powershell
+& $py train.py --quick-test
+& $py train.py
+& $py predict.py
+& $py evaluate.py
+& $py plot_training.py
+```
+
+The quick test uses three training batches and two validation batches. Full training saves checkpoints in `runs/training/`. Back up existing checkpoints before retraining. Evaluation rewrites the baseline CSV. Training results can vary. Run `compare_models.py` again after changing either CSV.
