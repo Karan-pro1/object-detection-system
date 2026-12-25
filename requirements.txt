@@ -4,3 +4,4 @@ numpy==2.0.2
 tensorflow-datasets==4.9.7
 tensorflow-metadata==1.16.1
 protobuf==5.29.6
+streamlit==1.45.1
