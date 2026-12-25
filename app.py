@@ -6,7 +6,7 @@ import math
 import cv2
 import numpy as np
 import streamlit as st
-from detect_image import load_detector, annotate
+from detect_image import load_detector
 from ssd_v2 import VOC
 
 ROOT = Path(__file__).resolve().parent
@@ -17,11 +17,44 @@ def detector():
     return load_detector()
 
 
-def analyze(frame, score, classes):
+def annotate(frame, items, style):
+    """Reserve label space in score order. Keep every box even if text cannot fit."""
+    out = frame.copy()
+    h, w = out.shape[:2]
+    scale = max(.38, min(h,w)/1300)
+    pen = max(1, round(scale*2))
+    palette = [(176,227,55),(62,192,255),(255,180,100),(205,125,255),(99,235,160)]
+    colors = {k:palette[i % len(palette)] for i,k in enumerate(VOC.values())}
+    tags = []
+    for name, confidence, box in sorted(items, key=lambda x:-x[1]):
+        y,x,b,r = np.rint(np.clip(box,0,1)*[h-1,w-1,h-1,w-1]).astype(int)
+        color = colors[name]
+        cv2.rectangle(out,(x,y),(r,b),color,pen+1)
+        if style == "Boxes only":
+            continue
+        text = name if style == "Class only" else f"{name} {confidence:.0%}"
+        (tw,th),base = cv2.getTextSize(text,0,scale,pen)
+        width,height = tw+8,th+base+6
+        for top in (y-height,y,b-height,b):
+            left = max(0,min(x,w-width))
+            if top<0 or top+height>h or width>w:
+                continue
+            if any(left<right and left+width>l and top<bottom and top+height>t
+                   for l,t,right,bottom,*_ in tags):
+                continue
+            tags.append((left,top,left+width,top+height,text,color,th))
+            break
+    for x,y,r,b,text,color,th in tags:
+        cv2.rectangle(out,(x,y),(r-1,b-1),color,-1)
+        cv2.putText(out,text,(x+4,y+th+3),0,scale,(25,28,18),pen,cv2.LINE_AA)
+    return out
+
+
+def analyze(frame, score, classes, style):
     if frame is None:
         raise ValueError("Unreadable image. Try a JPEG or PNG.")
     items = [d for d in detector()(frame, score) if not classes or d[0] in classes]
-    return annotate(frame, items), Counter(d[0] for d in items)
+    return annotate(frame, items, style), Counter(d[0] for d in items)
 
 
 def jpeg(frame):
@@ -31,7 +64,7 @@ def jpeg(frame):
     return data.tobytes()
 
 
-def video(data, score, classes, seconds, progress):
+def video(data, score, classes, seconds, style, progress):
     with TemporaryDirectory() as tmp:
         src, dst = Path(tmp)/"source.mp4", Path(tmp)/"output.mp4"
         src.write_bytes(data)
@@ -55,7 +88,7 @@ def video(data, score, classes, seconds, progress):
                         raise OSError("MP4 export unavailable.")
                 if frame.shape[:2] != (h,w):
                     raise ValueError("Video dimensions changed.")
-                marked, found = analyze(frame, score, classes)
+                marked, found = analyze(frame, score, classes, style)
                 counts.update(found)
                 if not n:
                     preview = jpeg(marked)
@@ -87,6 +120,7 @@ def main():
     div.stButton>button[kind="primary"]{background:#007868;border-color:#007868;color:white}
     </style><div class="tag">SSD MOBILENET V2 &nbsp; / &nbsp; 20 VOC CLASSES</div>""",unsafe_allow_html=True)
     st.title("Object detection")
+    st.caption("Choose a source, adjust detection settings and export the annotated result.")
     mode = st.radio("Workspace", ["Image","Video","Camera snapshot","Model results"],
                     horizontal=True, label_visibility="collapsed")
     if mode == "Model results":
@@ -102,6 +136,8 @@ def main():
     is_video = mode == "Video"
     with st.sidebar:
         st.header("Detection settings")
+        style = st.selectbox("Box labels", ["Class and score","Class only","Boxes only"])
+        st.caption("Crowded labels are hidden when they overlap. All boxes still count.")
         score = st.slider("Minimum confidence (%)", 5, 95, 50, 5)/100
         classes = st.multiselect("Show classes", sorted(VOC.values()), placeholder="All 20 classes")
         seconds = st.slider("First seconds to process",1,30,5) if is_video else 0
@@ -119,7 +155,7 @@ def main():
     if upload is None:
         st.session_state.pop("result",None)
         return
-    key = (mode, upload.file_id, score, tuple(classes), seconds)
+    key = (mode, upload.file_id, score, tuple(classes), seconds, style)
     if st.session_state.get("result",(None,))[0] != key:
         st.session_state.pop("result",None)
     if st.button("Run detection",type="primary"):
@@ -128,12 +164,12 @@ def main():
                 data = upload.getvalue()
                 if is_video:
                     bar = st.empty()
-                    result = video(data,score,classes,seconds,
+                    result = video(data,score,classes,seconds,style,
                                    lambda n,m: bar.progress(n/m,text=f"{n} frames processed"))
                     bar.empty()
                 else:
                     frame = cv2.imdecode(np.frombuffer(data,np.uint8),cv2.IMREAD_COLOR)
-                    marked, counts = analyze(frame,score,classes)
+                    marked, counts = analyze(frame,score,classes,style)
                     output = jpeg(marked)
                     result = output, counts, output, 1
                 st.session_state.result = key,result
@@ -142,8 +178,9 @@ def main():
     if "result" in st.session_state:
         preview,counts,content,n = st.session_state.result[1]
         a,b,c = st.columns(3)
-        a.metric("Frames",n)
-        b.metric("Detections",sum(counts.values()))
+        a.metric("Frames" if is_video else "Minimum confidence",n if is_video else f"{score:.0%}")
+        b.metric("Detections / frame" if is_video else "Detections",
+                 f"{sum(counts.values())/n:.2f}" if is_video else sum(counts.values()))
         c.metric("Classes found",len(counts))
         left,right = st.columns([2,1])
         left.image(preview,caption="First processed frame" if is_video else "Detected objects",
@@ -151,9 +188,14 @@ def main():
         with right:
             st.subheader("Detection counts")
             if is_video:
-                st.caption("Repeated appearances count once per detection per frame. No tracking.")
+                st.caption(f"{sum(counts.values()):,} detections across {n} frames. The same object can appear in many frames.")
             if counts:
-                st.table([{"Class":k,"Count":v} for k,v in counts.most_common()])
+                for name, count in counts.most_common():
+                    label = f"{name}  ·  {count/n:.2f} per frame" if is_video else f"{name}  ·  {count}"
+                    st.progress(count/max(counts.values()),text=label)
+                summary = "class,total_detections,frames,mean_per_frame\n" + "".join(
+                    f"{k},{v},{n},{v/n:.4f}\n" for k,v in counts.most_common())
+                st.download_button("Download counts",summary,"counts.csv",mime="text/csv")
             else:
                 st.info("No matches. Try lowering the confidence threshold.")
             st.download_button("Download result",content,"detection.mp4" if is_video else "detection.jpg",
